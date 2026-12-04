@@ -19,6 +19,9 @@ import { ActiveWorkoutMode } from "./ActiveWorkoutMode";
 import { WarmupDisplay, WarmupAssigner } from "./WarmupSection";
 import { WarmupChecklist, type SessionWarmupItem } from "./WarmupChecklist";
 import { WhoopExportButton } from "./WhoopExportButton";
+import { GymSheet, GymTag, type PersonalView } from "./GymPicker";
+import { CardioEditor, type CardioEntryRow } from "./Cardio";
+import { formatCardioTarget } from "@/lib/cardio";
 import { useRouter } from "next/navigation";
 
 type ExerciseWithSets = Exercise & { sets: PrismaSet[] };
@@ -28,6 +31,8 @@ type SessionWithExercises = WorkoutSession & {
   exercises: ExerciseWithSets[];
   warmupBlock?: WarmupBlock | null;
   warmupItems?: SessionWarmupItem[];
+  cardioEntries?: CardioEntryRow[];
+  gym?: { id: string; name: string } | null;
 };
 type CatalogItem = { id: string; name: string };
 
@@ -42,6 +47,10 @@ function formatSessionDate(date: Date): string {
   return `${weekday} · ${medium}`;
 }
 
+function formatPlannedDay(date: Date): string {
+  return new Date(date).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+}
+
 export function SessionBlock({
   session,
   catalog,
@@ -51,6 +60,8 @@ export function SessionBlock({
   defaultExpanded = false,
   isClient = false,
   clientName = "",
+  personal = null,
+  personalList = false,
 }: {
   session: SessionWithExercises;
   catalog: CatalogItem[];
@@ -61,6 +72,10 @@ export function SessionBlock({
   defaultExpanded?: boolean;
   isClient?: boolean;
   clientName?: string;
+  /** Personal tools for this client (gyms, start-day dates); null = off. */
+  personal?: PersonalView | null;
+  /** `catalog` is the client's own exercise list, not the trainer's. */
+  personalList?: boolean;
 }) {
   const router = useRouter();
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -83,6 +98,9 @@ export function SessionBlock({
   const [copyMode, setCopyMode] = useState<"replace" | "append">("replace");
   const [copyError, setCopyError] = useState<string | null>(null);
   const [copyPending, setCopyPending] = useState(false);
+  const [gymSheetOpen, setGymSheetOpen] = useState(false);
+  const isCardio = session.kind === "CARDIO";
+  const cardioEntries = session.cardioEntries ?? [];
 
   const canUseTemplates = !isClient && !!trainerId;
 
@@ -93,8 +111,18 @@ export function SessionBlock({
   const canRemoveExercise = session.finishedAt == null;
 
   function handleStartWorkout() {
+    // Starting a fresh weights workout on your own account: ask which gym first.
+    if (personal?.isOwner && !isCardio && session.startedAt == null && !gymSheetOpen) {
+      setGymSheetOpen(true);
+      return;
+    }
+    beginWorkout(null);
+  }
+
+  function beginWorkout(gymId: string | null) {
     startStartTransition(async () => {
-      await startSession(session.id, session.clientId);
+      await startSession(session.id, session.clientId, gymId);
+      setGymSheetOpen(false);
       setWorkoutActive(true);
       router.refresh();
     });
@@ -397,6 +425,24 @@ export function SessionBlock({
           <p className={`text-sm ${session.name ? "text-muted mt-0.5" : "font-semibold text-[var(--text)]"}`}>
             {dateStr}
           </p>
+          {(session.plannedDate || session.gym || isCardio) && (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {isCardio && (
+                <span className="whitespace-nowrap rounded-full bg-sky-500/10 px-2 py-0.5 text-xs font-medium text-sky-700 dark:text-sky-300">
+                  🏃 Cardio
+                </span>
+              )}
+              {session.gym && <GymTag name={session.gym.name} />}
+              {session.plannedDate && (
+                <span
+                  className="whitespace-nowrap rounded-full border border-border px-2 py-0.5 text-xs text-muted"
+                  title="Moved to the day it was started"
+                >
+                  planned {formatPlannedDay(session.plannedDate)}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <span className="flex min-w-0 flex-shrink-0 flex-row flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted sm:ml-2 sm:max-w-[min(100%,15rem)] sm:justify-end sm:text-sm">
           {session.finishedAt ? (
@@ -421,12 +467,18 @@ export function SessionBlock({
             </span>
           ) : null}
           <span className="shrink-0 whitespace-nowrap">
+            {isCardio ? (
+              cardioEntries.length === 1
+                ? (formatCardioTarget(cardioEntries[0]) ?? "1 activity")
+                : `${cardioEntries.length} activities`
+            ) : (<>
             {exerciseCount} exercise{exerciseCount !== 1 ? "s" : ""}
             {totalSets > 0
               ? hasSkippedSets
                 ? ` · ${completedSetCount}/${totalSets} sets`
                 : ` · ${totalSets} set${totalSets !== 1 ? "s" : ""}`
               : ""}
+            </>)}
           </span>
           <span
             className={`inline-block shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
@@ -561,7 +613,7 @@ export function SessionBlock({
                       : "▶ Start Workout"}
               </button>
             )}
-            {session.exercises.length > 0 && (
+            {!isCardio && session.exercises.length > 0 && (
               <>
                 <button
                   type="button"
@@ -580,6 +632,7 @@ export function SessionBlock({
               </>
             )}
             {/* Ungated: copying a past workout forward is useful to both roles. */}
+            {!isCardio && (
             <button
               type="button"
               onClick={() => setShowCopyModal(true)}
@@ -587,7 +640,8 @@ export function SessionBlock({
             >
               <span aria-hidden="true">🔁</span> Repeat Workout
             </button>
-            {canUseTemplates && (
+            )}
+            {canUseTemplates && !isCardio && (
               <button
                 type="button"
                 onClick={() => setShowApplyModal(true)}
@@ -611,6 +665,9 @@ export function SessionBlock({
             />
           )}
 
+          {isCardio ? (
+            <CardioEditor sessionId={session.id} entries={cardioEntries} />
+          ) : (<>
           <SortableList
             items={session.exercises}
             className="space-y-3"
@@ -631,6 +688,7 @@ export function SessionBlock({
                 isClient={isClient}
                 canRemoveExercise={canRemoveExercise}
                 dragHandle={handle}
+                gymId={session.gymId}
               />
             )}
             renderOverlay={(exercise) => (
@@ -653,7 +711,9 @@ export function SessionBlock({
             trainerId={trainerId}
             onExerciseAdded={handleExerciseAdded}
             canAddNewExercise={canAddNewExercise}
+            personalList={personalList}
           />
+          </>)}
           <div className="pt-2 border-t border-[var(--border)]">
             <SessionDurationEditor
               sessionId={session.id}
@@ -666,7 +726,7 @@ export function SessionBlock({
               sessionId={session.id}
               clientId={session.clientId}
               dateStr={dateStr}
-              hasContent={session.exercises.length > 0}
+              hasContent={session.exercises.length > 0 || cardioEntries.length > 0}
             />
           </div>
         </div>
@@ -686,6 +746,20 @@ export function SessionBlock({
           totalPausedSeconds={session.totalPausedSeconds ?? 0}
           onPause={handlePauseWorkout}
           onFinish={() => { setWorkoutActive(false); router.refresh(); }}
+          kind={session.kind}
+          cardioEntries={cardioEntries}
+          gym={session.gym ?? null}
+          personal={personal}
+        />
+      )}
+      {gymSheetOpen && personal && (
+        <GymSheet
+          clientId={session.clientId}
+          gyms={personal.gyms}
+          confirmLabel={(name) => (name ? `Start at ${name}` : "Start Workout")}
+          pending={startPending}
+          onConfirm={(gymId) => beginWorkout(gymId)}
+          onClose={() => setGymSheetOpen(false)}
         />
       )}
     </section>

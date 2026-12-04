@@ -1,24 +1,26 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { PreviousSessionBestResponse } from "@/app/api/clients/[id]/exercises/previous-session-best/route";
 
-export type PreviousSessionBest =
-  | {
-      found: true;
-      performedAt: string;
-      weight: number;
-      reps: number;
-      rpe: number | null;
-      notes: string | null;
-      /** Sets completed for this exercise in that prior session. */
-      setCount: number;
-    }
-  | { found: false };
+export type PreviousSessionBest = PreviousSessionBestResponse;
 
 const cache = new Map<string, PreviousSessionBest>();
 
-function cacheKey(clientId: string, sessionDate: string, catalogExerciseId: string, exerciseName: string): string {
-  return `${clientId}:${sessionDate}:${catalogExerciseId}:${exerciseName}`;
+/** Forget cached results, e.g. after a gym or per-gym setting changed. */
+export function clearPreviousSessionBestCache(): void {
+  cache.clear();
+}
+
+function cacheKey(
+  clientId: string,
+  sessionDate: string,
+  catalogExerciseId: string,
+  exerciseName: string,
+  gymId: string,
+  refreshKey: number
+): string {
+  return `${clientId}:${sessionDate}:${catalogExerciseId}:${exerciseName}:${gymId}:${refreshKey}`;
 }
 
 type Options = {
@@ -26,6 +28,10 @@ type Options = {
   sessionDate: Date | string;
   catalogExerciseId?: string | null;
   exerciseName?: string | null;
+  /** The session's gym, for per-gym "last time" (personal-tools clients). */
+  gymId?: string | null;
+  /** Bump to refetch after a setting changed. */
+  refreshKey?: number;
   enabled: boolean;
 };
 
@@ -34,12 +40,15 @@ export function usePreviousSessionBest({
   sessionDate,
   catalogExerciseId,
   exerciseName,
+  gymId,
+  refreshKey = 0,
   enabled,
 }: Options): { data: PreviousSessionBest | null; loading: boolean } {
   const sessionDateStr = typeof sessionDate === "string" ? sessionDate : sessionDate.toISOString();
   const catId = catalogExerciseId ?? "";
   const name = exerciseName ?? "";
-  const key = cacheKey(clientId, sessionDateStr, catId, name);
+  const gym = gymId ?? "";
+  const key = cacheKey(clientId, sessionDateStr, catId, name, gym, refreshKey);
 
   const [data, setData] = useState<PreviousSessionBest | null>(() => (enabled ? cache.get(key) ?? null : null));
   const [loading, setLoading] = useState(false);
@@ -59,6 +68,7 @@ export function usePreviousSessionBest({
       const params = new URLSearchParams({ sessionDate: sessionDateStr });
       if (catId) params.set("catalogExerciseId", catId);
       if (name.trim()) params.set("exerciseName", name.trim());
+      if (gym) params.set("gymId", gym);
       const res = await fetch(`/api/clients/${clientId}/exercises/previous-session-best?${params}`);
       if (!res.ok) {
         setData({ found: false });
@@ -72,7 +82,7 @@ export function usePreviousSessionBest({
     } finally {
       setLoading(false);
     }
-  }, [enabled, clientId, sessionDateStr, catId, name, key]);
+  }, [enabled, clientId, sessionDateStr, catId, name, gym, key]);
 
   useEffect(() => {
     fetchData();

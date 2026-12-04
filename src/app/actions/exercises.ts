@@ -5,6 +5,7 @@ import { assertClientAccess } from "@/lib/authz";
 import { invalidateClientMetricsCache } from "@/lib/metrics";
 import { revalidateClientWorkoutViews } from "@/lib/revalidate-client";
 import { sanitizeName, EXERCISE_NAME_MAX_LENGTH } from "@/lib/sanitize";
+import { canonicalExerciseName } from "@/lib/my-exercises";
 
 export async function listExerciseCatalog(): Promise<{ id: string; name: string }[]> {
   const list = await prisma.exerciseCatalog.findMany({
@@ -48,11 +49,13 @@ export async function createExercise(
   if (!session) return null;
   await assertClientAccess(session.clientId);
   const orderIndex = await nextExerciseOrderIndex(sessionId);
+  // Personal-tools clients keep one clean name per exercise, whatever spelling was picked.
+  const clean = (n: string) => (session.client.personalTools ? canonicalExerciseName(n) : n);
   if (catalogExerciseId) {
     const catalog = await prisma.exerciseCatalog.findUnique({ where: { id: catalogExerciseId }, select: { name: true } });
     if (!catalog) return null;
     const exercise = await prisma.exercise.create({
-      data: { sessionId, name: catalog.name, catalogExerciseId, orderIndex },
+      data: { sessionId, name: clean(catalog.name), catalogExerciseId, orderIndex },
       select: { id: true },
     });
     await invalidateClientMetricsCache(session.clientId);
@@ -62,7 +65,7 @@ export async function createExercise(
   const sanitizedName = sanitizeName(name, EXERCISE_NAME_MAX_LENGTH);
   if (!sanitizedName) return null;
   const exercise = await prisma.exercise.create({
-    data: { sessionId, name: sanitizedName, orderIndex },
+    data: { sessionId, name: clean(sanitizedName), orderIndex },
     select: { id: true },
   });
   await invalidateClientMetricsCache(session.clientId);

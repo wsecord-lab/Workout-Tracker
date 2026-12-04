@@ -94,9 +94,58 @@ model Client {
   weightRecords ClientWeightRecord[]
   metricsCache  ClientMetricsCache[]
   restDays      ClientRestDay[]
+  /// Owner-only extras: a clean personal exercise list, gyms with per-gym machine
+  /// weights, and finished workouts moving to the day they were started.
+  /// Off for everyone unless turned on for a specific client.
+  personalTools Boolean @default(false)
+  gyms          Gym[]
+  exerciseSettings ClientExerciseSetting[]
 
   @@index([userId])
   @@index([trainerId])
+}
+
+/// A place the client trains. Machine weights differ between gyms.
+model Gym {
+  id         String   @id @default(cuid())
+  clientId   String
+  client     Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  name       String
+  /// Bumped when a workout starts here; the newest is the default next time.
+  lastUsedAt DateTime?
+  createdAt  DateTime @default(now())
+  sessions   WorkoutSession[]
+  setupNotes GymExerciseNote[]
+
+  @@unique([clientId, name])
+  @@index([clientId])
+}
+
+/// Per-client choice of whether an exercise's weights are tracked per gym.
+/// No row = the name-based default (machines and cables yes, plates no).
+model ClientExerciseSetting {
+  id        String  @id @default(cuid())
+  clientId  String
+  client    Client  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// looseExerciseKey of the exercise name.
+  exerciseKey String
+  perGym    Boolean
+  updatedAt DateTime @updatedAt
+
+  @@unique([clientId, exerciseKey])
+}
+
+/// Machine setup for one exercise at one gym ("seat 4, pad 2").
+model GymExerciseNote {
+  id          String   @id @default(cuid())
+  gymId       String
+  gym         Gym      @relation(fields: [gymId], references: [id], onDelete: Cascade)
+  /// looseExerciseKey of the exercise name.
+  exerciseKey String
+  note        String
+  updatedAt   DateTime @updatedAt
+
+  @@unique([gymId, exerciseKey])
 }
 
 model ClientRestDay {
@@ -197,8 +246,17 @@ model WorkoutSession {
   totalPausedSeconds Int @default(0)
   /// Manual duration override in seconds. Null = derive from startedAt/finishedAt (minus pauses).
   durationSeconds Int?
+  /// A workout is weights (exercises + sets) or cardio (cardio entries), never both.
+  kind          SessionKind  @default(WEIGHTS)
+  cardioEntries CardioEntry[]
+  /// Where it was done (personal-tools clients only).
+  gymId         String?
+  gym           Gym?         @relation(fields: [gymId], references: [id], onDelete: SetNull)
+  /// The day it was planned for, kept when finishing moved it to the day it was started.
+  plannedDate   DateTime?
 
   @@index([clientId, date])
+  @@index([gymId])
   @@index([clientId, normalizedName, date])
   @@index([warmupBlockId])
 }
@@ -225,6 +283,43 @@ model WarmupBlockItem {
   orderIndex Int         @default(0)
 
   @@index([blockId])
+}
+
+enum SessionKind {
+  WEIGHTS
+  CARDIO
+}
+
+/// One activity in a cardio workout. Targets are the plan; minutes/distance/rpe are what was done.
+model CardioEntry {
+  id         String         @id @default(cuid())
+  sessionId  String
+  session    WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// "Incline Treadmill", "Bike", "Rower"… free text.
+  activity   String
+  orderIndex Int            @default(0)
+  targetMinutes    Float?
+  targetDistanceMi Float?
+  /// Machine settings: planned, then edited to what was actually used.
+  inclinePct Float?
+  speedMph   Float?
+  level      Float?
+  /// Intervals: rounds of work/rest. Null rounds = steady state.
+  rounds      Int?
+  workSeconds Int?
+  restSeconds Int?
+  workLevel   Float?
+  restLevel   Float?
+  roundsDone  Int      @default(0)
+  minutes    Float?
+  distanceMi Float?
+  rpe        Float?
+  notes      String?
+  /// Null = not done yet.
+  completedAt DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([sessionId, orderIndex])
 }
 
 /// One line of a session's own warmup checklist (e.g. "Incline walk 3 min").

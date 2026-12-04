@@ -190,6 +190,7 @@ export function AddExerciseForm({
   trainerId,
   onExerciseAdded,
   canAddNewExercise = true,
+  personalList = false,
 }: {
   sessionId: string;
   catalog: CatalogItem[];
@@ -197,6 +198,11 @@ export function AddExerciseForm({
   onExerciseAdded?: (newExerciseId: string) => void;
   /** When false, only the catalog dropdown is shown (e.g. clients cannot add new exercise names). */
   canAddNewExercise?: boolean;
+  /**
+   * `catalog` is the client's own exercise list. Picks and new names go straight
+   * onto the workout; nothing is added to the trainer's catalog.
+   */
+  personalList?: boolean;
 }) {
   const [selectedCatalogId, setSelectedCatalogId] = useState("");
   const [newName, setNewName] = useState("");
@@ -209,7 +215,7 @@ export function AddExerciseForm({
   const addToStore = useExerciseCatalogStore((s) => s.addItem);
 
   React.useEffect(() => {
-    if (trainerId && catalog.length > 0) {
+    if (trainerId && !personalList && catalog.length > 0) {
       setForTrainer(
         trainerId,
         catalog.map((c) => ({ id: c.id, name: c.name, isArchived: false }))
@@ -217,7 +223,7 @@ export function AddExerciseForm({
     }
   }, [trainerId, catalog, setForTrainer]);
 
-  const displayCatalog = trainerId
+  const displayCatalog = trainerId && !personalList
     ? (storeList.length > 0 ? storeList : catalog)
     : catalog;
 
@@ -227,7 +233,7 @@ export function AddExerciseForm({
     if (!id) return;
     const displayName = displayCatalog.find((c) => c.id === id)?.name ?? "";
     startTransition(async () => {
-      const newExerciseId = trainerId
+      const newExerciseId = trainerId || personalList
         ? await createExercise(sessionId, displayName)
         : await createExercise(sessionId, displayName, id);
       setSelectedCatalogId("");
@@ -243,6 +249,13 @@ export function AddExerciseForm({
     const n = newName.trim();
     if (!n || n.length > MAX_EXERCISE_NAME_LEN) return;
     startTransition(async () => {
+      if (personalList) {
+        const newExerciseId = await createExercise(sessionId, n);
+        setNewName("");
+        if (newExerciseId) onExerciseAdded?.(newExerciseId);
+        router.refresh();
+        return;
+      }
       if (trainerId) {
         const result = await addExerciseToTrainerCatalog(trainerId, n);
         if (result.ok) addToStore(trainerId, result.item);
@@ -282,7 +295,7 @@ export function AddExerciseForm({
           disabled={isPending || !selectedCatalogId}
           className="btn-primary text-sm py-1.5"
         >
-          {isPending ? "Adding…" : "Add from catalog"}
+          {isPending ? "Adding…" : personalList ? "Add exercise" : "Add from catalog"}
         </button>
       </form>
       {canAddNewExercise && (
@@ -295,7 +308,7 @@ export function AddExerciseForm({
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="Or add new exercise name"
+              placeholder={personalList ? "Or type a new exercise" : "Or add new exercise name"}
               title={newName.length > 40 ? newName : undefined}
               className={`input flex-1 min-w-0 max-w-full py-1.5 text-sm ${isOverMax ? "border-rose-500 focus:ring-rose-500" : ""}`}
               disabled={isPending}
