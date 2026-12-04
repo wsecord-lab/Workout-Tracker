@@ -8,6 +8,7 @@ import type { getClientSessionsInMonth } from "@/lib/db/workouts";
 import type { CalendarSession } from "./SessionContentReadOnly";
 import { SessionContentReadOnly } from "./SessionContentReadOnly";
 import { SessionBlock } from "./SessionBlock";
+import { SessionKindToggle, type NewSessionKind } from "./SessionKindToggle";
 import { createSession, createSessionWithTemplate, repeatLastWorkout } from "@/app/actions/sessions";
 import { RepeatLastWorkoutPicker } from "./RepeatLastWorkoutPicker";
 import { listTemplates } from "@/app/actions/templates";
@@ -71,6 +72,8 @@ type Props = {
   isTrainer: boolean;
   catalog: { id: string; name: string }[];
   trainerId: string | null;
+  /** Personal tools are on for this client (gym tags, start-day dates). */
+  personalEnabled?: boolean;
 };
 
 export function CalendarClient({
@@ -82,6 +85,7 @@ export function CalendarClient({
   isTrainer,
   catalog,
   trainerId,
+  personalEnabled = false,
 }: Props) {
   const router = useRouter();
   const detailPanelRef = useRef<HTMLDivElement>(null);
@@ -92,6 +96,7 @@ export function CalendarClient({
   const [restPending, startRestTransition] = useTransition();
   const [showAddSessionModal, setShowAddSessionModal] = useState(false);
   const [addSessionName, setAddSessionName] = useState("");
+  const [addSessionKind, setAddSessionKind] = useState<NewSessionKind>("WEIGHTS");
   const [addSessionTemplateId, setAddSessionTemplateId] = useState("");
   const [addSessionRepeatId, setAddSessionRepeatId] = useState("");
   const [addTemplates, setAddTemplates] = useState<{ id: string; name: string }[]>([]);
@@ -224,7 +229,9 @@ export function CalendarClient({
     setAddSessionError(null);
     startAddSessionTransition(async () => {
       try {
-        if (addSessionRepeatId.trim()) {
+        if (addSessionKind === "CARDIO") {
+          await createSession(clientId, addSessionName.trim() || null, selectedDateKey, "CARDIO");
+        } else if (addSessionRepeatId.trim()) {
           const result = await repeatLastWorkout(clientId, {
             name: addSessionName.trim() || null,
             sourceSessionId: addSessionRepeatId,
@@ -250,6 +257,7 @@ export function CalendarClient({
         }
         setShowAddSessionModal(false);
         setAddSessionName("");
+        setAddSessionKind("WEIGHTS");
         setAddSessionTemplateId("");
         setAddSessionRepeatId("");
         setAddSessionError(null);
@@ -288,6 +296,7 @@ export function CalendarClient({
               {selectedDateLabel ?? selectedDateKey}
             </span>
           </p>
+          <SessionKindToggle value={addSessionKind} onChange={setAddSessionKind} disabled={addSessionPending} />
           <div>
             <label htmlFor="calendar-session-name" className="mb-1 block text-sm font-medium text-[var(--text)]">
               Session Name
@@ -303,7 +312,7 @@ export function CalendarClient({
               autoFocus
             />
           </div>
-          {isTrainer && (
+          {isTrainer && addSessionKind === "WEIGHTS" && (
             <div>
               <label htmlFor="calendar-session-template" className="mb-1 block text-sm font-medium text-[var(--text)]">
                 Start From Template
@@ -325,7 +334,7 @@ export function CalendarClient({
               <p className="mt-1 text-xs text-muted">Adds exercises from the template. No sets are added.</p>
             </div>
           )}
-          <RepeatLastWorkoutPicker
+          {addSessionKind === "WEIGHTS" && <RepeatLastWorkoutPicker
             clientId={clientId}
             id="calendar-session-repeat"
             value={addSessionRepeatId}
@@ -334,7 +343,7 @@ export function CalendarClient({
               setAddSessionRepeatId(id);
               if (id && option && !addSessionName.trim()) setAddSessionName(option.name);
             }}
-          />
+          />}
           {addSessionError && (
             <p className="text-sm text-error" role="alert">
               {addSessionError}
@@ -572,6 +581,7 @@ export function CalendarClient({
                   showPreviousBest
                   canAddNewExercise
                   defaultExpanded
+                  personal={personalEnabled ? { isOwner: false, gyms: [] } : null}
                 />
               ))
             ) : (
@@ -596,6 +606,10 @@ function sessionForReadOnly(session: CalendarMonthSession): CalendarSession {
     name: session.name != null ? String(session.name) : null,
     date: typeof session.date === "string" ? session.date : new Date(session.date).toISOString(),
     clientId: String(session.clientId),
+    kind: session.kind,
+    cardioEntries: session.cardioEntries ?? [],
+    gymName: session.gym?.name ?? null,
+    plannedDate: session.plannedDate ? new Date(session.plannedDate).toISOString() : null,
     exercises: (session.exercises ?? []).map((e) => ({
       id: String(e.id),
       name: String(e.name ?? ""),

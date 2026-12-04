@@ -1,6 +1,7 @@
 "use client";
 
 import { formatWeight } from "@/lib/units";
+import { CardioReadOnlyList, type CardioEntryRow } from "./Cardio";
 
 type CalendarSet = {
   id: string;
@@ -27,6 +28,11 @@ export type CalendarSession = {
     catalogExerciseId: string | null;
     sets: CalendarSet[];
   }[];
+  kind?: "WEIGHTS" | "CARDIO";
+  cardioEntries?: CardioEntryRow[];
+  gymName?: string | null;
+  /** The day it was planned for, when finishing moved it. ISO string. */
+  plannedDate?: string | null;
 };
 
 function formatSetDisplay(set: {
@@ -70,7 +76,18 @@ export function SessionContentReadOnly({ session }: { session: CalendarSession }
   return (
     <section className="card">
       <h3 className="text-lg font-semibold text-[var(--text)]">{name}</h3>
-      <p className="mt-1 text-sm text-muted">{dateStr}</p>
+      <p className="mt-1 text-sm text-muted">
+        {dateStr}
+        {session.kind === "CARDIO" && " · 🏃 Cardio"}
+        {session.gymName && ` · 📍 ${session.gymName}`}
+        {session.plannedDate &&
+          ` · planned ${new Date(session.plannedDate).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`}
+      </p>
+      {session.kind === "CARDIO" && (
+        <div className="mt-4">
+          <CardioReadOnlyList entries={session.cardioEntries ?? []} />
+        </div>
+      )}
       <div className="mt-4 space-y-3">
         {exercises.map((exercise, idx) => {
           const sets = Array.isArray(exercise?.sets) ? exercise.sets : [];

@@ -16,12 +16,16 @@ import {
 import { COMPLETED_SET_WHERE } from "@/lib/sets";
 import { materializeTemplateItems } from "@/lib/db/apply-workout-template";
 import { randomBytes } from "crypto";
+import { getPersonalAccess } from "@/lib/personal";
+import { moveToStartDay } from "@/lib/session-start-day";
+import type { SessionKind } from "@prisma/client";
 
 /** Session name is sanitized (HTML stripped, max length enforced) before storage. */
 export async function createSession(
   clientId: string,
   name?: string | null,
-  calendarDateKey?: string | null
+  calendarDateKey?: string | null,
+  kind: SessionKind = "WEIGHTS"
 ): Promise<void> {
   await assertClientAccess(clientId);
   const sanitized =
@@ -37,6 +41,7 @@ export async function createSession(
       clientId,
       name: sanitized || undefined,
       normalizedName: normalizeSessionName(sanitized),
+      kind: kind === "CARDIO" ? "CARDIO" : "WEIGHTS",
       ...(sessionDate ? { date: sessionDate } : {}),
     },
   });
@@ -399,9 +404,23 @@ export async function updateSessionNotes(
  */
 export async function startSession(
   sessionId: string,
-  clientId: string
+  clientId: string,
+  /** Where the client is training. Only applied when the client starts their own workout. */
+  gymId?: string | null
 ): Promise<{ ok: true; startedAt: string } | { ok: false; error: string }> {
   await assertClientAccess(clientId);
+  if (gymId) {
+    const access = await getPersonalAccess(clientId);
+    const gym = access.isOwner
+      ? await prisma.gym.findFirst({ where: { id: gymId, clientId }, select: { id: true } })
+      : null;
+    if (gym) {
+      await prisma.$transaction([
+        prisma.workoutSession.update({ where: { id: sessionId, clientId }, data: { gymId: gym.id } }),
+        prisma.gym.update({ where: { id: gym.id }, data: { lastUsedAt: new Date() } }),
+      ]);
+    }
+  }
   const session = await prisma.workoutSession.findUnique({
     where: { id: sessionId },
     select: {
@@ -469,14 +488,31 @@ export async function pauseSession(
   return { ok: true };
 }
 
-export async function markSessionFinished(sessionId: string, clientId: string): Promise<void> {
+export async function markSessionFinished(
+  sessionId: string,
+  clientId: string,
+  /**
+   * The browser's local calendar day (YYYY-MM-DD) the workout was started on.
+   * Personal-tools clients' workouts move to that day if it differs from the
+   * planned one; everyone else's stay put.
+   */
+  startedDateKey?: string | null
+): Promise<void> {
   await assertClientAccess(clientId);
   // Deliberately does not backfill startedAt when it's null: a fabricated start
   // equal to the finish would render a confident, wrong "0 min". Better to show
   // "—" and let someone type the real number.
   const session = await prisma.workoutSession.findUnique({
     where: { id: sessionId },
-    select: { pausedAt: true, totalPausedSeconds: true, clientId: true },
+    select: {
+      pausedAt: true,
+      totalPausedSeconds: true,
+      clientId: true,
+      date: true,
+      startedAt: true,
+      plannedDate: true,
+      client: { select: { personalTools: true } },
+    },
   });
   if (!session || session.clientId !== clientId) return;
   const now = new Date();
@@ -487,12 +523,21 @@ export async function markSessionFinished(sessionId: string, clientId: string): 
       Math.round((now.getTime() - session.pausedAt.getTime()) / 1000)
     );
   }
+  const move = session.client.personalTools
+    ? moveToStartDay({
+        date: session.date,
+        startedAt: session.startedAt,
+        plannedDate: session.plannedDate,
+        startedDateKey: startedDateKey ?? null,
+      })
+    : null;
   await prisma.workoutSession.update({
     where: { id: sessionId, clientId },
     data: {
       finishedAt: now,
       pausedAt: null,
       totalPausedSeconds,
+      ...(move ?? {}),
     },
   });
   await invalidateClientMetricsCache(clientId);

@@ -12,6 +12,7 @@ import { AddBiometricsButton } from "@/app/clients/[id]/AddBiometricsButton";
 import { SessionBlock } from "@/app/clients/[id]/SessionBlock";
 import { LoadMoreSessions } from "@/app/clients/[id]/LoadMoreSessions";
 import { ClientSessionsEmptyState } from "@/app/clients/[id]/ClientSessionsEmptyState";
+import { getPersonalAccess, listGymsForClient, listMyExercises } from "@/lib/personal";
 
 export default async function ClientDetailPage({
   params,
@@ -44,12 +45,20 @@ export default async function ClientDetailPage({
   });
   if (!client) notFound();
 
-  const [{ sessions, hasMore }, catalog] = await Promise.all([
+  // Personal tools: the client's own clean exercise list and gyms. Only the
+  // client themselves gets these controls; their trainer's view is unchanged.
+  const access = await getPersonalAccess(id);
+  const personalList = access.isOwner;
+  const [{ sessions, hasMore }, catalog, gyms] = await Promise.all([
     getClientSessionsPaginated({ clientId: id, take }),
-    client.trainerId
-      ? listTrainerExercisesForClient(client.trainerId)
-      : listExerciseCatalog(),
+    personalList
+      ? listMyExercises(id)
+      : client.trainerId
+        ? listTrainerExercisesForClient(client.trainerId)
+        : listExerciseCatalog(),
+    access.isOwner ? listGymsForClient(id) : Promise.resolve([]),
   ]);
+  const personal = access.enabled ? { isOwner: access.isOwner, gyms } : null;
 
   return (
     <div>
@@ -110,9 +119,11 @@ export default async function ClientDetailPage({
                 catalog={catalog}
                 trainerId={client.trainerId}
                 showPreviousBest
-                canAddNewExercise={!isClient}
+                canAddNewExercise={!isClient || personalList}
                 isClient={isClient}
                 clientName={client.name}
+                personal={personal}
+                personalList={personalList}
               />
             ))}
             <LoadMoreSessions

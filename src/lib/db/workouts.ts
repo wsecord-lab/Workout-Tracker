@@ -31,6 +31,8 @@ export async function getClientSessionsPaginated(params: {
         include: { items: { orderBy: { orderIndex: "asc" } } },
       },
       warmupItems: { orderBy: { orderIndex: "asc" } },
+      cardioEntries: { orderBy: { orderIndex: "asc" } },
+      gym: { select: { id: true, name: true } },
     },
   });
 
@@ -97,6 +99,8 @@ export async function getClientSessionsInMonth(params: {
         include: { sets: { orderBy: { orderIndex: "asc" } } },
       },
       warmupItems: { orderBy: { orderIndex: "asc" } },
+      cardioEntries: { orderBy: { orderIndex: "asc" } },
+      gym: { select: { id: true, name: true } },
     },
   });
 }

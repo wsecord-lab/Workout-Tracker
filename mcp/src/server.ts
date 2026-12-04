@@ -25,6 +25,25 @@ const plannedExerciseSchema = z.object({
   tempo: tempoSchema.optional(),
 });
 
+const plannedCardioSchema = z.object({
+  activity: z
+    .string()
+    .min(1)
+    .max(60)
+    .describe('e.g. "Incline Treadmill", "Treadmill", "Bike", "Rower", "Stairmaster", "Elliptical", "Run", "Walk"'),
+  minutes: z.number().positive().max(600).optional().describe("Target time in minutes (steady state)"),
+  distanceMi: z.number().positive().max(200).optional().describe("Target distance in miles"),
+  inclinePct: z.number().min(-10).max(40).optional().describe("Treadmill incline, percent"),
+  speedMph: z.number().min(0).max(30).optional().describe("Treadmill speed, mph"),
+  level: z.number().min(0).max(100).optional().describe("Machine level / resistance (bike, rower, stairs)"),
+  rounds: z.number().int().min(1).max(100).optional().describe("Intervals: number of work/rest rounds"),
+  workSeconds: z.number().int().min(1).max(3600).optional().describe("Intervals: work time per round, seconds"),
+  restSeconds: z.number().int().min(0).max(3600).optional().describe("Intervals: rest time per round, seconds"),
+  workLevel: z.number().min(0).max(100).optional().describe("Intervals: level or speed during work"),
+  restLevel: z.number().min(0).max(100).optional().describe("Intervals: level or speed during rest"),
+  notes: z.string().max(500).optional(),
+});
+
 export type ActorResolver = () => Promise<Actor>;
 
 export function createServer(getActor: ActorResolver): McpServer {
@@ -86,7 +105,7 @@ export function createServer(getActor: ActorResolver): McpServer {
     "get_session",
     {
       description:
-        "Full session detail including exercises and sets (planned vs completed). Weights are in pounds.",
+        "Full session detail: exercises and sets (planned vs completed, weights in pounds) for weights workouts, or cardio activities for cardio workouts. Shows the gym and, for a workout moved to the day it was started, the day it was planned for.",
       inputSchema: z.object({
         sessionId: z.string(),
       }),
@@ -134,7 +153,8 @@ export function createServer(getActor: ActorResolver): McpServer {
   server.registerTool(
     "list_exercise_catalog",
     {
-      description: "List the trainer’s exercise catalog names (for consistent naming when planning).",
+      description:
+        "List exercise names to plan with (for consistent naming). Most accounts get the trainer's catalog; an account with its own exercise list gets that list instead.",
       inputSchema: z.object({}),
     },
     async () => withTrainer((trainer) => data.listCatalog(trainer))
@@ -163,7 +183,7 @@ export function createServer(getActor: ActorResolver): McpServer {
     "create_planned_session",
     {
       description:
-        "Create a brand-new planned workout for a client with exercises and optional planned sets (weight in pounds). Prefer catalog names from list_exercise_catalog. Does not start or finish the workout — the athlete runs it in the app.",
+        'Create a brand-new planned workout for a client. A workout is either weights (exercises with optional planned sets, weight in pounds) or cardio (type "cardio" with `cardio` activities: steady targets like minutes/distance/incline/speed/level, or intervals as rounds × work/rest seconds) — never both. Prefer names from list_exercise_catalog. Does not start or finish the workout — the athlete runs it in the app.',
       inputSchema: z.object({
         clientId: z.string(),
         sessionName: z.string().min(1).max(100),
@@ -176,7 +196,9 @@ export function createServer(getActor: ActorResolver): McpServer {
           .describe(
             "Warmup checklist, one item per entry (e.g. \"Incline treadmill walk 3 min\", \"RDL warm-up 95 lb × 8\"). Shown above the exercises and checked off in the app; never counted as sets. Put warmups here, not in notes."
           ),
-        exercises: z.array(plannedExerciseSchema).min(1).max(30),
+        type: z.enum(["weights", "cardio"]).optional().describe('Default "weights"'),
+        exercises: z.array(plannedExerciseSchema).max(30).optional().describe("Weights workouts: at least one"),
+        cardio: z.array(plannedCardioSchema).max(10).optional().describe('Cardio workouts (type "cardio"): at least one'),
       }),
     },
     async (args) => withTrainer((trainer) => data.createPlannedSession(trainer, args))

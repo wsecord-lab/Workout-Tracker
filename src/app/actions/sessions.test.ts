@@ -348,6 +348,7 @@ describe("markSessionFinished", () => {
       pausedAt: null,
       totalPausedSeconds: 0,
       clientId: "client-1",
+      client: { personalTools: false },
     });
 
     await markSessionFinished("s1", "client-1");
@@ -366,6 +367,7 @@ describe("markSessionFinished", () => {
       pausedAt,
       totalPausedSeconds: 10,
       clientId: "client-1",
+      client: { personalTools: false },
     });
 
     await markSessionFinished("s1", "client-1");
@@ -373,6 +375,41 @@ describe("markSessionFinished", () => {
     const call = (prisma.workoutSession.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(call.data.pausedAt).toBeNull();
     expect(call.data.totalPausedSeconds).toBeGreaterThanOrEqual(100);
+  });
+
+  const planned = new Date(2026, 11, 3, 12); // Wed Dec 3, local noon
+  const startedThu = new Date(2026, 11, 4, 18, 30);
+
+  it("moves a personal-tools workout to the day it was started, keeping the planned day", async () => {
+    const { markSessionFinished } = await import("./sessions");
+    const { prisma } = await import("@/lib/db");
+    (prisma.workoutSession.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      pausedAt: null, totalPausedSeconds: 0, clientId: "client-1",
+      date: planned, startedAt: startedThu, plannedDate: null,
+      client: { personalTools: true },
+    });
+
+    await markSessionFinished("s1", "client-1", "2026-12-04");
+
+    const call = (prisma.workoutSession.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(call.data.date).toEqual(new Date(2026, 11, 4, 12));
+    expect(call.data.plannedDate).toEqual(planned);
+  });
+
+  it("leaves everyone else's workouts on their planned day", async () => {
+    const { markSessionFinished } = await import("./sessions");
+    const { prisma } = await import("@/lib/db");
+    (prisma.workoutSession.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      pausedAt: null, totalPausedSeconds: 0, clientId: "client-1",
+      date: planned, startedAt: startedThu, plannedDate: null,
+      client: { personalTools: false },
+    });
+
+    await markSessionFinished("s1", "client-1", "2026-12-04");
+
+    const call = (prisma.workoutSession.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(call.data.date).toBeUndefined();
+    expect(call.data.plannedDate).toBeUndefined();
   });
 });
 

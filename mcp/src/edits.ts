@@ -9,6 +9,7 @@ import {
   sameSnapshot,
 } from "./safeguards";
 import { clientScope, type Actor } from "./trainer";
+import { canonicalExerciseName } from "../../src/lib/my-exercises";
 
 const LB_PER_KG = 2.2046226218;
 
@@ -114,7 +115,16 @@ function setSnapshot(s: SetSnapshot): SetSnapshot {
 async function findEditableSession(actor: Actor, sessionId: string) {
   const session = await prisma.workoutSession.findFirst({
     where: { id: sessionId, client: clientScope(actor) },
-    select: { id: true, name: true, normalizedName: true, notes: true, date: true, finishedAt: true },
+    select: {
+      id: true,
+      name: true,
+      normalizedName: true,
+      notes: true,
+      date: true,
+      finishedAt: true,
+      kind: true,
+      client: { select: { personalTools: true } },
+    },
   });
   if (!session) throw new Error(`Session ${sessionId} not found for this account.`);
   assertSessionEditable(session);
@@ -245,6 +255,11 @@ export async function addExerciseToSession(
   const tempo = cleanTempo(args.tempo);
   await enforceWriteLimit(actor);
   const session = await findEditableSession(actor, args.sessionId);
+  if (session.kind === "CARDIO") {
+    throw new Error("That's a cardio workout; exercises and sets go in weights workouts.");
+  }
+  // Personal-tools clients keep one clean name per exercise.
+  const exerciseName = session.client.personalTools ? canonicalExerciseName(name) : name;
 
   const result = await prisma.$transaction(async (tx) => {
     const last = await tx.exercise.findFirst({
@@ -253,7 +268,7 @@ export async function addExerciseToSession(
       select: { orderIndex: true },
     });
     const exercise = await tx.exercise.create({
-      data: { sessionId: session.id, name, orderIndex: (last?.orderIndex ?? -1) + 1 },
+      data: { sessionId: session.id, name: exerciseName, orderIndex: (last?.orderIndex ?? -1) + 1 },
       select: { id: true },
     });
 
@@ -284,7 +299,7 @@ export async function addExerciseToSession(
       entityId: exercise.id,
       sessionId: session.id,
       before: null,
-      after: { name, setIds },
+      after: { name: exerciseName, setIds },
     });
     return { exerciseId: exercise.id, setIds, changeId: change.id };
   });

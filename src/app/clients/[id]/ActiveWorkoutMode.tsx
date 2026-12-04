@@ -15,6 +15,11 @@ import { useWakeLock } from "@/hooks/useWakeLock";
 import { WarmupChecklist, type SessionWarmupItem } from "./WarmupChecklist";
 import { WarmupDisplay } from "./WarmupSection";
 import { TempoBadge } from "./Tempo";
+import { GymSheet, GymTag, type PersonalView } from "./GymPicker";
+import { GymLastTime } from "./GymLastTime";
+import { CardioLiveCard, type CardioEntryRow } from "./Cardio";
+import { setSessionGym } from "@/app/actions/gyms";
+import { startDayToSend } from "@/lib/session-start-day";
 
 type ExerciseWithSets = Exercise & { sets: PrismaSet[] };
 type WarmupBlock = {
@@ -216,6 +221,10 @@ export function ActiveWorkoutMode({
   totalPausedSeconds = 0,
   onPause,
   onFinish,
+  kind = "WEIGHTS",
+  cardioEntries = [],
+  gym = null,
+  personal = null,
 }: {
   exercises: ExerciseWithSets[];
   /** The session's own warmup checklist, shown above the exercises. */
@@ -233,6 +242,13 @@ export function ActiveWorkoutMode({
   /** Persists pause + exits active mode back to the session editor. */
   onPause: () => void;
   onFinish: () => void;
+  /** Cardio workouts show their activities instead of exercises. */
+  kind?: "WEIGHTS" | "CARDIO";
+  cardioEntries?: CardioEntryRow[];
+  /** Where this workout is happening (personal-tools clients). */
+  gym?: { id: string; name: string } | null;
+  /** Personal tools for this client; null = off. */
+  personal?: PersonalView | null;
 }) {
   const router = useRouter();
   const [liveExercises, setLiveExercises] = useState<ExerciseWithSets[]>(exercises);
@@ -245,6 +261,22 @@ export function ActiveWorkoutMode({
   const [isPausing, startPauseTransition] = useTransition();
   const [, startToggleTransition] = useTransition();
   const [finishConfirmOpen, setFinishConfirmOpen] = useState(false);
+  const [liveGym, setLiveGym] = useState(gym);
+  const [gymSheetOpen, setGymSheetOpen] = useState(false);
+  const [gymPending, startGymTransition] = useTransition();
+  useEffect(() => { setLiveGym(gym); }, [gym]);
+  const isCardio = kind === "CARDIO";
+
+  function switchGym(gymId: string | null, gymName: string | null) {
+    startGymTransition(async () => {
+      const result = await setSessionGym(sessionId, gymId);
+      if (result.ok) {
+        setLiveGym(gymId && gymName ? { id: gymId, name: gymName } : null);
+        setGymSheetOpen(false);
+        router.refresh();
+      }
+    });
+  }
 
   // Completion lives in the database now, so it survives a device switch and the
   // trainer can see it. Derived, never stored separately.
@@ -499,7 +531,8 @@ export function ActiveWorkoutMode({
   function commitFinish() {
     setFinishConfirmOpen(false);
     startFinishTransition(async () => {
-      await markSessionFinished(sessionId, clientId);
+      // Personal-tools clients: a workout started on another day moves to that day.
+      await markSessionFinished(sessionId, clientId, startDayToSend(sessionDate, startedAt));
       try {
         localStorage.removeItem(IN_PROGRESS_KEY);
         localStorage.removeItem(TIMER_KEY);
@@ -508,8 +541,9 @@ export function ActiveWorkoutMode({
     });
   }
 
-  const totalSets = liveExercises.reduce((s, e) => s + e.sets.length, 0);
-  const completedSets = checked.size;
+  const totalSets = isCardio ? 0 : liveExercises.reduce((s, e) => s + e.sets.length, 0);
+  const completedSets = isCardio ? 0 : checked.size;
+  const cardioDone = cardioEntries.filter((e) => e.completedAt != null).length;
   const skippedSets = totalSets - completedSets;
   const finishSkippedCopy =
     skippedSets > 0 ? getFinishSkippedCopy(skippedSets, completedSets, totalSets) : null;
@@ -583,19 +617,27 @@ export function ActiveWorkoutMode({
       )}
 
       {/* ── Header ── */}
-      <div className="flex items-center justify-between gap-3 border-b border-border bg-background px-4 py-3 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-background px-4 py-3 shrink-0">
         {/* Session info */}
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="text-xs text-muted">{dateLabel}</p>
-          <h2 className="truncate text-base font-semibold text-[var(--text)]">{sessionName ?? "Workout"}</h2>
+          <h2 className="truncate text-base font-semibold text-[var(--text)]">{sessionName ?? (isCardio ? "Cardio" : "Workout")}</h2>
+          {!isCardio && personal?.isOwner ? (
+            <div className="my-0.5">
+              <GymTag name={liveGym?.name ?? "Pick gym"} onClick={() => setGymSheetOpen(true)} />
+            </div>
+          ) : liveGym ? (
+            <div className="my-0.5"><GymTag name={liveGym.name} /></div>
+          ) : null}
           <p className="flex items-baseline gap-1.5 text-xs text-muted">
             <span className="font-mono tabular-nums text-[var(--text)]">{formatClock(elapsed)}</span>
-            {estimateSeconds != null && <span>· avg {formatDuration(estimateSeconds)}</span>}
+            {estimateSeconds != null && <span className="whitespace-nowrap">· avg {formatDuration(estimateSeconds)}</span>}
           </p>
         </div>
 
         {/* Countdown timer */}
-        <div className="flex flex-col items-center gap-1 min-w-0">
+        {/* Phones: its own row under the title. Wider screens: between title and actions. */}
+        <div className={`order-last w-full flex-row items-center justify-center gap-2 sm:order-none sm:w-auto sm:flex-col sm:gap-1 min-w-0 ${isCardio ? "hidden" : "flex"}`}>
           {timer.running ? (
             <>
               <span className="text-xs text-muted leading-none">Rest</span>
@@ -615,7 +657,7 @@ export function ActiveWorkoutMode({
             </>
           ) : (
             <>
-              <span className="text-xs text-muted leading-none mb-0.5">Rest</span>
+              <span className="text-xs text-muted leading-none sm:mb-0.5">Rest</span>
               <div className="flex gap-1">
                 {PRESETS.map((p) => (
                   <button key={p} type="button" onClick={() => timer.setDuration(p)}
@@ -635,7 +677,7 @@ export function ActiveWorkoutMode({
         {/* Progress + actions */}
         <div className="flex flex-col items-end gap-1.5 shrink-0">
           <span className="text-xs text-muted whitespace-nowrap text-right">
-            {completedSets}/{totalSets} sets
+            {isCardio ? `${cardioDone}/${cardioEntries.length} done` : `${completedSets}/${totalSets} sets`}
             {skippedSets > 0 ? (
               <span className="block text-amber-600 dark:text-amber-400">
                 {skippedSets} unchecked
@@ -659,7 +701,13 @@ export function ActiveWorkoutMode({
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-6">
         {warmupBlock && <WarmupDisplay block={warmupBlock} />}
         <WarmupChecklist sessionId={sessionId} items={warmupItems} variant="workout" />
-        {liveExercises.map((ex) => {
+        {isCardio && cardioEntries.map((entry) => (
+          <CardioLiveCard key={entry.id} entry={entry} sessionId={sessionId} onChanged={() => router.refresh()} />
+        ))}
+        {isCardio && cardioEntries.length === 0 && (
+          <p className="text-center text-muted text-sm py-8">No cardio planned. Pause and add an activity.</p>
+        )}
+        {!isCardio && liveExercises.map((ex) => {
           const setsAsc = [...ex.sets].sort((a, b) => a.orderIndex - b.orderIndex);
           const doneCount = setsAsc.filter((s) => checked.has(s.id)).length;
           const allDone = setsAsc.length > 0 && doneCount === setsAsc.length;
@@ -675,6 +723,15 @@ export function ActiveWorkoutMode({
                 </div>
                 <span className="shrink-0 text-xs text-muted whitespace-nowrap">{doneCount}/{setsAsc.length}</span>
               </div>
+              {personal && (
+                <GymLastTime
+                  clientId={clientId}
+                  sessionDate={sessionDate}
+                  exerciseName={ex.name}
+                  gymId={liveGym?.id ?? null}
+                  isOwner={personal.isOwner}
+                />
+              )}
 
               <div className="space-y-2">
                 {setsAsc.map((s, i) => {
@@ -787,7 +844,7 @@ export function ActiveWorkoutMode({
           );
         })}
 
-        {liveExercises.length === 0 && (
+        {!isCardio && liveExercises.length === 0 && (
           <p className="text-center text-muted text-sm py-8">No exercises in this session yet.</p>
         )}
       </div>
@@ -798,6 +855,17 @@ export function ActiveWorkoutMode({
     <>
       {createPortal(content, document.body)}
       {finishModal}
+      {gymSheetOpen && personal && (
+        <GymSheet
+          clientId={clientId}
+          gyms={personal.gyms}
+          currentGymId={liveGym?.id ?? null}
+          confirmLabel={(name) => (name ? `Switch to ${name}` : "Save")}
+          pending={gymPending}
+          onConfirm={switchGym}
+          onClose={() => setGymSheetOpen(false)}
+        />
+      )}
     </>
   ) : null;
 }
