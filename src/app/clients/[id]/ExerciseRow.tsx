@@ -13,6 +13,7 @@ import { AddSetForm } from "./AddSetForm";
 import { PlanSetsForm } from "./PlanSetsForm";
 import { DeleteExerciseButton } from "./DeleteExerciseButton";
 import { SetRow } from "./SetRow";
+import { RestPicker } from "./RestPicker";
 import { SortableList } from "./SortableList";
 import { DragHandle, type DragHandleProps } from "./DragHandle";
 
@@ -448,6 +449,13 @@ export function ExerciseRow({
                 </button>
               </div>
             )}
+          </div>
+          <div className="mb-2">
+            <RestPicker
+              exerciseId={exercise.id}
+              restSeconds={exercise.restSeconds ?? null}
+              inGroup={!!groupPresentation}
+            />
           </div>
           <ul className="mb-2">
             <SortableList

@@ -368,6 +368,9 @@ model Exercise {
   catalogExercise     ExerciseCatalog? @relation(fields: [catalogExerciseId], references: [id], onDelete: SetNull)
   orderIndex          Int              @default(0)
   groupId             String?
+  /// Planned rest after each set, in seconds. In a superset it's the rest after
+  /// each round (kept the same on every exercise in the group). Null = no plan.
+  restSeconds         Int?
   sets                Set[]
   deletedAt           DateTime?
 

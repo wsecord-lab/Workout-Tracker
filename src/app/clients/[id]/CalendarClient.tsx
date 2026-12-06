@@ -615,6 +615,7 @@ function sessionForReadOnly(session: CalendarMonthSession): CalendarSession {
       name: String(e.name ?? ""),
       sessionId: String(e.sessionId),
       catalogExerciseId: e.catalogExerciseId != null ? String(e.catalogExerciseId) : null,
+      restSeconds: e.restSeconds != null ? Number(e.restSeconds) : null,
       sets: (e.sets ?? []).map((set) => ({
         id: String(set.id),
         weightKg: Number(set.weightKg) || 0,

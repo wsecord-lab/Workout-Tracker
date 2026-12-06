@@ -20,6 +20,15 @@ import { GymLastTime } from "./GymLastTime";
 import { CardioLiveCard, type CardioEntryRow } from "./Cardio";
 import { setSessionGym } from "@/app/actions/gyms";
 import { startDayToSend } from "@/lib/session-start-day";
+import { getLastRestTimes, setExerciseRest } from "@/app/actions/exercises";
+import {
+  REST_PRESETS,
+  formatRest,
+  resolveGroupRest,
+  restAfterCheck,
+  type RestExercise,
+  type RestSource,
+} from "@/lib/rest";
 
 type ExerciseWithSets = Exercise & { sets: PrismaSet[] };
 type WarmupBlock = {
@@ -33,12 +42,23 @@ type AutofillOffer = { exerciseId: string; setId: string; weightKg: number; reps
 
 const TIMER_KEY = "workout_timer_v1";
 const IN_PROGRESS_KEY = "workout_in_progress";
-const PRESETS = [60, 90, 120, 180, 300] as const;
-
-function formatPreset(s: number) {
-  if (s % 60 === 0) return `${s / 60}m`;
-  return `${s}s`;
+function toRestExercises(exs: ExerciseWithSets[]): RestExercise[] {
+  return [...exs]
+    .sort((a, b) => a.orderIndex - b.orderIndex)
+    .map((ex) => ({
+      id: ex.id,
+      name: ex.name,
+      groupId: ex.groupId,
+      restSeconds: ex.restSeconds,
+      sets: [...ex.sets].sort((a, b) => a.orderIndex - b.orderIndex).map((s) => ({ done: isCompletedSet(s) })),
+    }));
 }
+
+const REST_SOURCE_NOTE: Record<RestSource, string> = {
+  planned: "",
+  last: " · last time",
+  default: " · default",
+};
 
 // ─── Countdown Timer Hook ─────────────────────────────────────────────────────
 
@@ -163,8 +183,31 @@ function useRestTimer(onComplete?: () => void) {
     localStorage.removeItem(TIMER_KEY);
   }
 
+  /** Change the length of the rest that's running, keeping the time already rested. */
+  function retarget(newDuration: number) {
+    if (!running) return;
+    const elapsed = Math.max(0, duration - remaining);
+    const left = newDuration - elapsed;
+    if (left <= 0) {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+      setRemaining(0);
+      markDone(true);
+      return;
+    }
+    setDuration(newDuration);
+    setRemaining(left);
+    try {
+      localStorage.setItem(TIMER_KEY, JSON.stringify({ startedAt: Date.now() - elapsed * 1000, duration: newDuration }));
+    } catch {
+      /* ignore */
+    }
+  }
+
   const display = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`;
-  return { remaining, display, running, done, duration, setDuration, start, reset };
+  return { remaining, display, running, done, duration, setDuration, start, reset, retarget };
 }
 
 // ─── Inline Add Set Form ──────────────────────────────────────────────────────
@@ -316,6 +359,58 @@ export function ActiveWorkoutMode({
     void notifyRestDone();
   });
 
+  // Planned rest: each check-off starts that exercise's rest (a superset rests
+  // after the round). No plan → the rest used for that lift last time.
+  const [lastRest, setLastRest] = useState<Record<string, number>>({});
+  /** Which exercises the running rest belongs to, for its label and live edits. */
+  const [restFor, setRestFor] = useState<{ exerciseIds: string[]; label: string } | null>(null);
+  /** Mid-superset: the exercise to go to next, with no rest in between. */
+  const [nextUp, setNextUp] = useState<{ exerciseId: string; name: string } | null>(null);
+  const [restMenuFor, setRestMenuFor] = useState<string | null>(null);
+  const [, startRestTransition] = useTransition();
+  useEffect(() => {
+    let cancelled = false;
+    getLastRestTimes(sessionId).then((r) => {
+      if (!cancelled) setLastRest(r);
+    }).catch(() => { /* fall back to the default */ });
+    return () => { cancelled = true; };
+  }, [sessionId]);
+
+  function runRestPlan(exs: ExerciseWithSets[], exerciseId: string) {
+    const plan = restAfterCheck(toRestExercises(exs), exerciseId, lastRest);
+    if (!plan) return;
+    if (plan.kind === "next") {
+      timer.reset();
+      setRestFor(null);
+      setNextUp({ exerciseId: plan.nextExerciseId, name: plan.nextName });
+      return;
+    }
+    setNextUp(null);
+    setRestFor({ exerciseIds: plan.exerciseIds, label: plan.label });
+    timer.start(plan.seconds);
+  }
+
+  /** The exercises that share a rest with `ex`: its superset, or just itself. */
+  function restGroup(exs: ExerciseWithSets[], ex: ExerciseWithSets): ExerciseWithSets[] {
+    const members = ex.groupId ? exs.filter((e) => e.groupId === ex.groupId) : [ex];
+    return members.length > 0 ? members : [ex];
+  }
+
+  function changeRest(ex: ExerciseWithSets, seconds: number | null) {
+    setRestMenuFor(null);
+    const ids = new globalThis.Set(restGroup(liveExercises, ex).map((e) => e.id));
+    const next = liveExercises.map((e) => (ids.has(e.id) ? { ...e, restSeconds: seconds } : e));
+    setLiveExercises(next);
+    // If this rest is the one counting down, it picks up the new length.
+    if (timer.running && restFor?.exerciseIds.some((id) => ids.has(id))) {
+      const members = toRestExercises(next).filter((e) => ids.has(e.id));
+      timer.retarget(resolveGroupRest(members, lastRest).seconds);
+    }
+    startRestTransition(async () => {
+      await setExerciseRest(ex.id, seconds);
+    });
+  }
+
   // Live elapsed clock. Recomputed from startedAt rather than incremented, so
   // it stays correct after the phone sleeps or the tab is backgrounded.
   // Pause windows (totalPausedSeconds) are subtracted so time spent editing
@@ -425,6 +520,7 @@ export function ActiveWorkoutMode({
       });
       if (autofillOffer?.setId === setId) setAutofillOffer(null);
       if (checked.size <= 1) timer.reset();
+      setNextUp(null);
     } else {
       setDrafts((prev) => {
         const next = { ...prev };
@@ -436,7 +532,7 @@ export function ActiveWorkoutMode({
       const values = { weightKg: actual!.weightKg, reps: actual!.reps };
       const later = findSetsToAutofill(updatedEx.sets, setId, values);
       setAutofillOffer(actual!.typed && later.length > 0 ? { exerciseId: ex.id, setId, ...values } : null);
-      timer.start();
+      runRestPlan(nextExercises, ex.id);
     }
 
     let fd: FormData | undefined;
@@ -483,8 +579,7 @@ export function ActiveWorkoutMode({
   }
 
   function handleSetAdded(exerciseId: string, info: { weightLb: string; reps: string }) {
-    setLiveExercises((prev) =>
-      prev.map((ex) => {
+    const next = liveExercises.map((ex) => {
         if (ex.id !== exerciseId) return ex;
         const fakeSet: PrismaSet = {
           id: `tmp-${Date.now()}`,
@@ -500,9 +595,9 @@ export function ActiveWorkoutMode({
           completedAt: new Date(),
         };
         return { ...ex, sets: [...ex.sets, fakeSet] };
-      })
-    );
-    timer.start();
+      });
+    setLiveExercises(next);
+    runRestPlan(next, exerciseId);
   }
 
   function handlePause() {
@@ -510,6 +605,7 @@ export function ActiveWorkoutMode({
       // Clear rest countdown so it does not keep running while the user edits
       // the session outside active mode (misleading "rest done" later).
       timer.reset();
+      setNextUp(null);
       setFinishConfirmOpen(false);
       try {
         localStorage.removeItem(IN_PROGRESS_KEY);
@@ -635,44 +731,43 @@ export function ActiveWorkoutMode({
           </p>
         </div>
 
-        {/* Countdown timer */}
+        {/* Countdown timer. Starts on its own from each exercise's planned rest. */}
         {/* Phones: its own row under the title. Wider screens: between title and actions. */}
-        <div className={`order-last w-full flex-row items-center justify-center gap-2 sm:order-none sm:w-auto sm:flex-col sm:gap-1 min-w-0 ${isCardio ? "hidden" : "flex"}`}>
-          {timer.running ? (
-            <>
-              <span className="text-xs text-muted leading-none">Rest</span>
-              <span className={`font-mono text-xl font-bold tabular-nums ${
-                timer.remaining <= 10
-                  ? "text-red-500 animate-pulse"
-                  : timer.remaining <= 30
-                  ? "text-amber-500"
-                  : "text-primary"
-              }`}>
-                {timer.display}
-              </span>
-              <button type="button" onClick={timer.reset}
-                className="text-[10px] text-muted hover:text-[var(--text)] underline">
-                reset
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="text-xs text-muted leading-none sm:mb-0.5">Rest</span>
-              <div className="flex gap-1">
-                {PRESETS.map((p) => (
-                  <button key={p} type="button" onClick={() => timer.setDuration(p)}
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium border transition-colors ${
-                      timer.duration === p
-                        ? "bg-primary text-white border-primary"
-                        : "border-border text-muted hover:border-primary/50"
-                    }`}>
-                    {formatPreset(p)}
+        {!isCardio && (timer.running || nextUp) && (
+          <div className="order-last flex w-full min-w-0 flex-row items-center justify-center gap-2 sm:order-none sm:w-auto sm:flex-col sm:gap-1">
+            {timer.running ? (
+              <>
+                <span className="max-w-[9rem] truncate text-xs leading-none text-muted" title={restFor?.label}>
+                  Rest{restFor ? ` · ${restFor.label}` : ""}
+                </span>
+                <span className={`font-mono text-xl font-bold tabular-nums ${
+                  timer.remaining <= 10
+                    ? "text-red-500 animate-pulse"
+                    : timer.remaining <= 30
+                    ? "text-amber-500"
+                    : "text-primary"
+                }`}>
+                  {timer.display}
+                </span>
+                <span className="flex items-center gap-2">
+                  <button type="button" onClick={() => timer.retarget(timer.duration + 30)}
+                    className="rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted hover:text-[var(--text)]"
+                    aria-label="Add 30 seconds to this rest">
+                    +30s
                   </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
+                  <button type="button" onClick={() => { timer.reset(); setRestFor(null); }}
+                    className="text-[10px] text-muted underline hover:text-[var(--text)]">
+                    skip
+                  </button>
+                </span>
+              </>
+            ) : nextUp ? (
+              <span className="text-xs text-[var(--text)]">
+                <span aria-hidden="true">🔗</span> Superset: <b className="font-semibold">{nextUp.name}</b> next, no rest
+              </span>
+            ) : null}
+          </div>
+        )}
 
         {/* Progress + actions */}
         <div className="flex flex-col items-end gap-1.5 shrink-0">
@@ -711,6 +806,10 @@ export function ActiveWorkoutMode({
           const setsAsc = [...ex.sets].sort((a, b) => a.orderIndex - b.orderIndex);
           const doneCount = setsAsc.filter((s) => checked.has(s.id)).length;
           const allDone = setsAsc.length > 0 && doneCount === setsAsc.length;
+          const restMembers = restGroup(liveExercises, ex);
+          const inSuperset = restMembers.length > 1;
+          const rest = resolveGroupRest(toRestExercises(restMembers), lastRest);
+          const restOpen = restMenuFor === ex.id;
 
           return (
             <div key={ex.id} className={`rounded-lg border p-4 ${allDone ? "border-green-500/40 bg-green-500/5" : "border-border bg-surface"}`}>
@@ -719,10 +818,59 @@ export function ActiveWorkoutMode({
                   <h3 className={`font-semibold ${allDone ? "text-green-600 dark:text-green-400" : "text-[var(--text)]"}`}>
                     {ex.name}{allDone && <span className="ml-2 text-sm">✓</span>}
                   </h3>
+                  {inSuperset && (
+                    <p className="mt-0.5 text-[11px] font-medium text-muted">
+                      <span aria-hidden="true">🔗</span> Superset with {restMembers.filter((m) => m.id !== ex.id).map((m) => m.name).join(", ")}
+                    </p>
+                  )}
                   {ex.notes?.trim() && <p className="text-xs text-muted mt-0.5">{ex.notes}</p>}
                 </div>
-                <span className="shrink-0 text-xs text-muted whitespace-nowrap">{doneCount}/{setsAsc.length}</span>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <span className="text-xs text-muted whitespace-nowrap">{doneCount}/{setsAsc.length}</span>
+                  <button
+                    type="button"
+                    onClick={() => setRestMenuFor(restOpen ? null : ex.id)}
+                    aria-expanded={restOpen}
+                    aria-label={`Rest ${formatRest(rest.seconds)}${inSuperset ? " after each round" : ""}. Change rest`}
+                    className={`whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                      rest.source === "planned"
+                        ? "border-primary/40 bg-primary/10 text-[var(--text)]"
+                        : "border-border bg-background text-muted"
+                    }`}
+                  >
+                    <span aria-hidden="true">⏱</span> {formatRest(rest.seconds)}
+                    {inSuperset ? " / round" : ""}
+                    <span className="font-normal">{REST_SOURCE_NOTE[rest.source]}</span>
+                  </button>
+                </div>
               </div>
+              {restOpen && (
+                <div className="mb-3 rounded-md border border-border bg-background p-2">
+                  <p className="mb-1.5 text-xs text-muted">
+                    {inSuperset ? "Rest after each round of the superset" : "Rest after each set"}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {REST_PRESETS.map((p) => {
+                      const on = rest.source === "planned" && rest.seconds === p;
+                      return (
+                        <button key={p} type="button" onClick={() => changeRest(ex, p)}
+                          aria-pressed={on}
+                          className={`rounded border px-2 py-1 text-xs font-medium ${
+                            on ? "border-primary bg-primary text-white" : "border-border text-[var(--text)] hover:border-primary/50"
+                          }`}>
+                          {formatRest(p)}
+                        </button>
+                      );
+                    })}
+                    {rest.source === "planned" && (
+                      <button type="button" onClick={() => changeRest(ex, null)}
+                        className="rounded px-2 py-1 text-xs text-muted underline hover:text-[var(--text)]">
+                        clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               {personal && (
                 <GymLastTime
                   clientId={clientId}

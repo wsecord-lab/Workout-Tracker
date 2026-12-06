@@ -12,12 +12,13 @@ Talk to your locker-room data from **Cursor** or **Claude Desktop** using your e
 | `list_templates` / `get_template` | Your templates + planned sets |
 | `list_exercise_catalog` | Consistent exercise names |
 | `create_session_from_template` | Apply a template to a client |
-| `create_planned_session` | Create a new planned workout (AI-designed) |
+| `create_planned_session` | Create a new planned workout (AI-designed), with rest times and supersets |
 
 | `update_session` | Rename a workout, change its date or notes |
 | `set_session_warmup` | Replace a workout's warmup checklist (not counted as sets) |
 | `update_set` | Change a planned set's weight / reps / tempo |
 | `add_exercise_to_session` | Add an exercise (and planned sets) to a workout |
+| `update_exercise` | Change an exercise's planned rest or superset |
 | `list_ai_changes` | See every AI edit with before/after values |
 | `undo_ai_change` | Revert one AI edit |
 

@@ -143,6 +143,7 @@ type SourceExercise = {
   name: string;
   catalogExerciseId: string | null;
   groupId: string | null;
+  restSeconds?: number | null;
   sets: { weightKg: number; reps: number; tempo?: string | null }[];
 };
 
@@ -169,6 +170,8 @@ function buildCopyRows(source: SourceExercise[], baseIndex: number) {
         name: ex.name,
         catalogExerciseId: ex.catalogExerciseId,
         groupId,
+        // Planned rest is part of the prescription; it carries forward like tempo.
+        restSeconds: ex.restSeconds ?? null,
         orderIndex: baseIndex + i,
       },
       // Last time's numbers become this time's targets. RPE and notes are

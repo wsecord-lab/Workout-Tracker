@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { cleanWarmupItems, cleanTempo, normalizeSessionName } from "./data";
+import { cleanRest, cleanWarmupItems, cleanTempo, newGroupId, normalizeSessionName } from "./data";
 import { kgToLb } from "./metrics";
 import {
   assertSessionEditable,
@@ -19,7 +19,19 @@ const UNDOABLE_TOOLS = new Set([
   "update_set",
   "add_exercise_to_session",
   "set_session_warmup",
+  "update_exercise",
 ]);
+
+/** Rest + superset state of the exercises an update_exercise call touched. */
+type ExerciseRestSnapshot = { exercises: { id: string; restSeconds: number | null; groupId: string | null }[] };
+
+function restSnapshot(rows: { id: string; restSeconds: number | null; groupId: string | null }[]): ExerciseRestSnapshot {
+  return {
+    exercises: [...rows]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((r) => ({ id: r.id, restSeconds: r.restSeconds, groupId: r.groupId })),
+  };
+}
 
 type WarmupSnapshot = { items: { text: string; done: boolean }[] };
 
@@ -248,11 +260,22 @@ export async function updateSet(
 
 export async function addExerciseToSession(
   actor: Actor,
-  args: { sessionId: string; name: string; sets?: number; weightLb?: number; reps?: number; tempo?: string }
+  args: {
+    sessionId: string;
+    name: string;
+    sets?: number;
+    weightLb?: number;
+    reps?: number;
+    tempo?: string;
+    restSeconds?: number;
+    /** Put the new exercise in a superset with this existing exercise. */
+    supersetWith?: string;
+  }
 ) {
   const name = args.name.trim();
   if (!name) throw new Error("name is required.");
   const tempo = cleanTempo(args.tempo);
+  const restSeconds = cleanRest(args.restSeconds);
   await enforceWriteLimit(actor);
   const session = await findEditableSession(actor, args.sessionId);
   if (session.kind === "CARDIO") {
@@ -267,8 +290,30 @@ export async function addExerciseToSession(
       orderBy: { orderIndex: "desc" },
       select: { orderIndex: true },
     });
+    let groupId: string | null = null;
+    let rest = restSeconds;
+    if (args.supersetWith) {
+      const partner = await tx.exercise.findFirst({
+        where: { id: args.supersetWith, sessionId: session.id, deletedAt: null },
+        select: { id: true, groupId: true, restSeconds: true },
+      });
+      if (!partner) throw new Error(`supersetWith: exercise ${args.supersetWith} is not in this workout.`);
+      groupId = partner.groupId ?? newGroupId();
+      if (!partner.groupId) {
+        await tx.exercise.update({ where: { id: partner.id }, data: { groupId } });
+      }
+      // One rest per superset round: keep every member on the same value.
+      rest = rest ?? partner.restSeconds;
+      await tx.exercise.updateMany({ where: { sessionId: session.id, groupId, deletedAt: null }, data: { restSeconds: rest } });
+    }
     const exercise = await tx.exercise.create({
-      data: { sessionId: session.id, name: exerciseName, orderIndex: (last?.orderIndex ?? -1) + 1 },
+      data: {
+        sessionId: session.id,
+        name: exerciseName,
+        orderIndex: (last?.orderIndex ?? -1) + 1,
+        groupId,
+        restSeconds: rest,
+      },
       select: { id: true },
     });
 
@@ -307,6 +352,93 @@ export async function addExerciseToSession(
   return {
     ...result,
     note: "Use undo_ai_change with this changeId to remove it again.",
+  };
+}
+
+/**
+ * Change an exercise's planned rest and/or superset. In a superset the rest is
+ * the rest after each round, so it's kept the same on every member.
+ * supersetWith: an exercise id to pair with, or "" to take it out of its superset.
+ */
+export async function updateExercise(
+  actor: Actor,
+  args: { exerciseId: string; restSeconds?: number; supersetWith?: string }
+) {
+  if (args.restSeconds === undefined && args.supersetWith === undefined) {
+    throw new Error("Nothing to change. Provide restSeconds or supersetWith.");
+  }
+  const restIn = args.restSeconds !== undefined ? cleanRest(args.restSeconds) : undefined;
+  await enforceWriteLimit(actor);
+  const exercise = await prisma.exercise.findFirst({
+    where: { id: args.exerciseId, deletedAt: null, session: { client: clientScope(actor) } },
+    select: { id: true, sessionId: true, groupId: true, restSeconds: true, name: true },
+  });
+  if (!exercise) throw new Error(`Exercise ${args.exerciseId} not found for this account.`);
+  const session = await findEditableSession(actor, exercise.sessionId);
+  if (args.supersetWith === exercise.id) throw new Error("An exercise can't be in a superset with itself.");
+
+  const sessionRows = () =>
+    prisma.exercise.findMany({
+      where: { sessionId: session.id, deletedAt: null },
+      select: { id: true, name: true, groupId: true, restSeconds: true },
+    });
+  const beforeRows = await sessionRows();
+
+  // Work out the new group for this exercise.
+  let groupId = exercise.groupId;
+  let partnerUpdate: { id: string; groupId: string } | null = null;
+  if (args.supersetWith !== undefined) {
+    if (args.supersetWith === "") {
+      groupId = null;
+    } else {
+      const partner = beforeRows.find((r) => r.id === args.supersetWith);
+      if (!partner) throw new Error(`supersetWith: exercise ${args.supersetWith} is not in this workout.`);
+      groupId = partner.groupId ?? newGroupId();
+      if (!partner.groupId) partnerUpdate = { id: partner.id, groupId };
+    }
+  }
+  const members = groupId
+    ? beforeRows.filter((r) => r.groupId === groupId || r.id === exercise.id || r.id === partnerUpdate?.id)
+    : [beforeRows.find((r) => r.id === exercise.id)!];
+  const memberIds = members.map((m) => m.id);
+  const rest =
+    restIn !== undefined
+      ? restIn
+      : groupId
+        ? members.reduce<number | null>((max, m) => (m.restSeconds == null ? max : max == null ? m.restSeconds : Math.max(max, m.restSeconds)), null)
+        : exercise.restSeconds;
+
+  const touched = new Set([exercise.id, ...memberIds, ...beforeRows.filter((r) => exercise.groupId && r.groupId === exercise.groupId).map((r) => r.id)]);
+  const before = restSnapshot(beforeRows.filter((r) => touched.has(r.id)));
+
+  const { changeId, after } = await prisma.$transaction(async (tx) => {
+    if (partnerUpdate) await tx.exercise.update({ where: { id: partnerUpdate.id }, data: { groupId: partnerUpdate.groupId } });
+    await tx.exercise.update({ where: { id: exercise.id }, data: { groupId } });
+    await tx.exercise.updateMany({ where: { id: { in: memberIds } }, data: { restSeconds: rest } });
+    const afterRows = await tx.exercise.findMany({
+      where: { id: { in: [...touched] } },
+      select: { id: true, groupId: true, restSeconds: true },
+    });
+    const after = restSnapshot(afterRows);
+    const change = await recordChange(tx, actor, {
+      tool: "update_exercise",
+      entityType: "exercise",
+      entityId: exercise.id,
+      sessionId: session.id,
+      before,
+      after,
+    });
+    return { changeId: change.id, after };
+  });
+
+  const names = new Map(beforeRows.map((r) => [r.id, r.name]));
+  return {
+    changeId,
+    exerciseId: exercise.id,
+    restSeconds: rest,
+    superset: groupId ? memberIds.map((id) => names.get(id)) : null,
+    changed: after.exercises.length,
+    note: "Use undo_ai_change with this changeId to revert.",
   };
 }
 
@@ -392,6 +524,30 @@ export async function undoChange(actor: Actor, changeId: string) {
       prisma.mcpChange.update({ where: { id: change.id }, data: { undoneAt: new Date() } }),
     ]);
     return { undone: change.id, restored: "warmup checklist" };
+  }
+
+  if (change.tool === "update_exercise") {
+    const before = change.before as ExerciseRestSnapshot;
+    const afterSnap = change.after as ExerciseRestSnapshot;
+    const ids = afterSnap.exercises.map((e) => e.id);
+    const rows = await prisma.exercise.findMany({
+      where: { id: { in: ids }, deletedAt: null, session: { client: clientScope(actor) } },
+      select: { id: true, groupId: true, restSeconds: true, session: { select: { finishedAt: true } } },
+    });
+    if (rows.length !== ids.length) throw new Error("An exercise in this change was removed, so it can't be undone.");
+    for (const r of rows) assertSessionEditable(r.session);
+    if (!sameSnapshot(restSnapshot(rows), afterSnap)) {
+      throw new Error(
+        "These exercises were changed again after the AI edit, so undo would overwrite newer changes. Nothing was changed."
+      );
+    }
+    await prisma.$transaction([
+      ...before.exercises.map((e) =>
+        prisma.exercise.update({ where: { id: e.id }, data: { groupId: e.groupId, restSeconds: e.restSeconds } })
+      ),
+      prisma.mcpChange.update({ where: { id: change.id }, data: { undoneAt: new Date() } }),
+    ]);
+    return { undone: change.id, restored: "rest and superset" };
   }
 
   if (change.tool === "update_set") {

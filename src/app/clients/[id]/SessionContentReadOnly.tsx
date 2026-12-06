@@ -2,6 +2,7 @@
 
 import { formatWeight } from "@/lib/units";
 import { CardioReadOnlyList, type CardioEntryRow } from "./Cardio";
+import { formatRest } from "@/lib/rest";
 
 type CalendarSet = {
   id: string;
@@ -26,6 +27,8 @@ export type CalendarSession = {
     name: string;
     sessionId: string;
     catalogExerciseId: string | null;
+    /** Planned rest between sets, seconds. */
+    restSeconds?: number | null;
     sets: CalendarSet[];
   }[];
   kind?: "WEIGHTS" | "CARDIO";
@@ -98,7 +101,12 @@ export function SessionContentReadOnly({ session }: { session: CalendarSession }
               key={exId}
               className="rounded border border-border bg-background p-3"
             >
-              <h4 className="mb-2 font-medium text-[var(--text)]">{exName}</h4>
+              <h4 className="mb-2 font-medium text-[var(--text)]">
+                {exName}
+                {exercise.restSeconds ? (
+                  <span className="ml-2 text-xs font-normal text-muted">⏱ rest {formatRest(exercise.restSeconds)}</span>
+                ) : null}
+              </h4>
               <ul className="space-y-1">
                 {sets.map((s, si) => (
                   <SetReadOnly key={s?.id ?? `set-${idx}-${si}`} set={s ?? {}} />

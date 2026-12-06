@@ -1,8 +1,22 @@
+import { randomBytes } from "node:crypto";
 import { prisma } from "./db";
+import { cleanRestSeconds } from "../../src/lib/rest";
 import { parseWarmupLines, WARMUP_ITEMS_MAX } from "../../src/lib/session-warmup";
 import { parseTempo } from "../../src/lib/tempo";
 import { canonicalExerciseName } from "../../src/lib/my-exercises";
 import { parseCardioInput, type CardioFields, type CardioInput } from "../../src/lib/cardio";
+
+/** Validate an AI-supplied rest (whole seconds, 5–900; 0 or null = no plan). */
+export function cleanRest(input: number | null | undefined): number | null {
+  const r = cleanRestSeconds(input ?? null);
+  if (!r.ok) throw new Error(`Invalid restSeconds ${input}: ${r.error}`);
+  return r.seconds;
+}
+
+/** Superset group id, same format the app mints. */
+export function newGroupId(): string {
+  return `grp_${randomBytes(8).toString("hex")}`;
+}
 
 /** Validate an AI-supplied tempo ("3-1-1", 0–10 or X per phase). Blank → null. */
 export function cleanTempo(input: string | null | undefined): string | null {
@@ -172,6 +186,7 @@ export async function getSession(trainer: TrainerContext, sessionId: string) {
           name: true,
           orderIndex: true,
           groupId: true,
+          restSeconds: true,
           sets: {
             orderBy: { orderIndex: "asc" },
             select: {
@@ -212,6 +227,7 @@ export async function getSession(trainer: TrainerContext, sessionId: string) {
       name: ex.name,
       orderIndex: ex.orderIndex,
       groupId: ex.groupId,
+      restSeconds: ex.restSeconds,
       sets: ex.sets.map((s) => ({
         id: s.id,
         orderIndex: s.orderIndex,
@@ -419,7 +435,37 @@ export type PlannedExerciseInput = {
   reps?: number;
   /** "eccentric-isometric-concentric", e.g. "3-1-1". Applied to every planned set. */
   tempo?: string;
+  /** Rest after each set (seconds). In a superset: rest after each round. */
+  restSeconds?: number;
+  /** Exercises sharing a label (e.g. "A") are one superset, done back to back. */
+  superset?: string;
 };
+
+/**
+ * Group ids and rest per planned exercise. Exercises with the same superset
+ * label share a group; the group's rest is the longest rest given for any of
+ * them, kept the same on every member (the app rests after the round).
+ */
+export function planGroupsAndRest(exercises: PlannedExerciseInput[]): { groupId: string | null; restSeconds: number | null }[] {
+  const rests = exercises.map((ex) => cleanRest(ex.restSeconds));
+  const labels = exercises.map((ex) => ex.superset?.trim().toUpperCase() || null);
+  const counts = new Map<string, number>();
+  for (const l of labels) if (l) counts.set(l, (counts.get(l) ?? 0) + 1);
+  const ids = new Map<string, string>();
+  const groupRest = new Map<string, number | null>();
+  labels.forEach((l, i) => {
+    if (!l || (counts.get(l) ?? 0) < 2) return;
+    if (!ids.has(l)) ids.set(l, newGroupId());
+    const r = rests[i];
+    const prev = groupRest.get(l) ?? null;
+    groupRest.set(l, r == null ? prev : prev == null ? r : Math.max(prev, r));
+  });
+  return exercises.map((_, i) => {
+    const l = labels[i];
+    if (l && ids.has(l)) return { groupId: ids.get(l)!, restSeconds: groupRest.get(l) ?? null };
+    return { groupId: null, restSeconds: rests[i] };
+  });
+}
 
 export async function createPlannedSession(
   trainer: TrainerContext,
@@ -454,6 +500,7 @@ export async function createPlannedSession(
   const date = args.date ? new Date(`${args.date}T12:00:00.000Z`) : new Date();
   const warmup = cleanWarmupItems(args.warmup ?? []);
   const tempos = exercisesIn.map((ex) => cleanTempo(ex.tempo));
+  const grouping = planGroupsAndRest(exercisesIn);
   await enforceWriteLimit(trainer);
 
   const session = await prisma.$transaction(async (tx) => {
@@ -497,6 +544,8 @@ export async function createPlannedSession(
           sessionId: created.id,
           name: personal ? canonicalExerciseName(exerciseName) : exerciseName,
           orderIndex: i,
+          groupId: grouping[i].groupId,
+          restSeconds: grouping[i].restSeconds,
         },
         select: { id: true },
       });

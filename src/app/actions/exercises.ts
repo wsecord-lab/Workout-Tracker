@@ -6,6 +6,7 @@ import { invalidateClientMetricsCache } from "@/lib/metrics";
 import { revalidateClientWorkoutViews } from "@/lib/revalidate-client";
 import { sanitizeName, EXERCISE_NAME_MAX_LENGTH } from "@/lib/sanitize";
 import { canonicalExerciseName } from "@/lib/my-exercises";
+import { cleanRestSeconds, restHistoryKey } from "@/lib/rest";
 
 export async function listExerciseCatalog(): Promise<{ id: string; name: string }[]> {
   const list = await prisma.exerciseCatalog.findMany({
@@ -129,6 +130,65 @@ export async function updateExerciseNotes(
     data: { notes: sanitized },
   });
   revalidateClientWorkoutViews(exercise.session.clientId);
+}
+
+export type SetRestResult = { ok: true; exerciseIds: string[]; restSeconds: number | null } | { ok: false; error: string };
+
+/**
+ * Set an exercise's planned rest (seconds; null clears it). In a superset the
+ * rest is the rest after each round, so every exercise in the group gets it.
+ */
+export async function setExerciseRest(exerciseId: string, restSeconds: number | null): Promise<SetRestResult> {
+  const cleaned = cleanRestSeconds(restSeconds);
+  if (!cleaned.ok) return cleaned;
+  const exercise = await prisma.exercise.findUnique({
+    where: { id: exerciseId },
+    select: { id: true, groupId: true, sessionId: true, deletedAt: true, session: { select: { clientId: true } } },
+  });
+  if (!exercise || exercise.deletedAt) return { ok: false, error: "Exercise not found." };
+  await assertClientAccess(exercise.session.clientId);
+
+  const ids = exercise.groupId
+    ? (
+        await prisma.exercise.findMany({
+          where: { sessionId: exercise.sessionId, groupId: exercise.groupId, deletedAt: null },
+          select: { id: true },
+        })
+      ).map((e) => e.id)
+    : [exercise.id];
+  await prisma.exercise.updateMany({ where: { id: { in: ids } }, data: { restSeconds: cleaned.seconds } });
+  revalidateClientWorkoutViews(exercise.session.clientId);
+  return { ok: true, exerciseIds: ids, restSeconds: cleaned.seconds };
+}
+
+/**
+ * The rest used for each lift the last time it had one, from this client's
+ * other workouts. Keyed by restHistoryKey(name). Feeds "no plan → last time".
+ */
+export async function getLastRestTimes(sessionId: string): Promise<Record<string, number>> {
+  const session = await prisma.workoutSession.findUnique({
+    where: { id: sessionId },
+    select: { id: true, clientId: true, date: true },
+  });
+  if (!session) return {};
+  await assertClientAccess(session.clientId);
+  const rows = await prisma.exercise.findMany({
+    where: {
+      deletedAt: null,
+      restSeconds: { not: null },
+      // Earlier workouts only: a plan for next week isn't "last time".
+      session: { clientId: session.clientId, id: { not: session.id }, date: { lte: session.date } },
+    },
+    orderBy: [{ session: { date: "desc" } }, { id: "desc" }],
+    take: 400,
+    select: { name: true, restSeconds: true },
+  });
+  const out: Record<string, number> = {};
+  for (const r of rows) {
+    const key = restHistoryKey(r.name);
+    if (!(key in out) && r.restSeconds) out[key] = r.restSeconds;
+  }
+  return out;
 }
 
 export type ReorderResult = { ok: true } | { ok: false; error: string };
