@@ -6,6 +6,7 @@ import { requireUser, assertClientAccess } from "@/lib/authz";
 import { listExerciseCatalog } from "@/app/actions/exercises";
 import { listTrainerExercisesForClient } from "@/app/actions/trainer-exercises";
 import { CalendarClient } from "../CalendarClient";
+import { getPersonalAccess } from "@/lib/personal";
 
 export default async function ClientCalendarPage({
   params,
@@ -37,7 +38,7 @@ export default async function ClientCalendarPage({
     12
   );
 
-  const [sessions, restDays, catalog] = await Promise.all([
+  const [sessions, restDays, catalog, access] = await Promise.all([
     getClientSessionsInMonth({ clientId: id, year, month }),
     getClientRestDaysInMonth({ clientId: id, year, month }),
     isTrainer
@@ -45,6 +46,7 @@ export default async function ClientCalendarPage({
         ? listTrainerExercisesForClient(client.trainerId)
         : listExerciseCatalog()
       : Promise.resolve([] as { id: string; name: string }[]),
+    getPersonalAccess(id),
   ]);
 
   return (
@@ -67,6 +69,7 @@ export default async function ClientCalendarPage({
         isTrainer={isTrainer}
         catalog={catalog}
         trainerId={client.trainerId}
+        personalEnabled={access.enabled}
       />
     </div>
   );

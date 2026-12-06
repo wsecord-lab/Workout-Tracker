@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { canonicalExerciseName } from "@/lib/my-exercises";
 
 export type TemplateItemForApply = {
   exerciseName: string;
@@ -19,12 +20,17 @@ export async function materializeTemplateItems(
   baseIndex: number
 ): Promise<void> {
   const ordered = [...items].sort((a, b) => a.orderIndex - b.orderIndex);
+  const owner = await tx.workoutSession.findUnique({
+    where: { id: sessionId },
+    select: { client: { select: { personalTools: true } } },
+  });
+  const personal = owner?.client.personalTools === true;
   for (let i = 0; i < ordered.length; i++) {
     const item = ordered[i];
     const exercise = await tx.exercise.create({
       data: {
         sessionId,
-        name: item.exerciseName,
+        name: personal ? canonicalExerciseName(item.exerciseName) : item.exerciseName,
         orderIndex: baseIndex + i,
       },
       select: { id: true },

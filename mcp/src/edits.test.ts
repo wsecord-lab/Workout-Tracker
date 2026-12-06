@@ -33,6 +33,8 @@ const trainer: Actor = { id: "u-trainer", email: "t@x.y", name: null, role: "TRA
 
 const openSession = {
   id: "s1",
+  kind: "WEIGHTS",
+  client: { personalTools: false },
   name: "Push",
   normalizedName: "push",
   notes: null,

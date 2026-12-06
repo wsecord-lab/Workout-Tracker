@@ -41,6 +41,7 @@ export function ExerciseRow({
   /** When false (finished session), hide remove. Clients and trainers can remove otherwise. */
   canRemoveExercise = true,
   dragHandle,
+  gymId,
 }: {
   exercise: ExerciseWithSets;
   isOpen: boolean;
@@ -56,6 +57,8 @@ export function ExerciseRow({
   canRemoveExercise?: boolean;
   /** Omitted in read-only contexts (e.g. the drag overlay preview). */
   dragHandle?: DragHandleProps;
+  /** The workout's gym, so per-gym exercises show last time at that gym. */
+  gymId?: string | null;
 }) {
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const groupTriggerRef = useRef<HTMLDivElement>(null);
@@ -147,6 +150,7 @@ export function ExerciseRow({
     sessionDate: sessionDate ?? new Date(),
     catalogExerciseId: exercise.catalogExerciseId ?? undefined,
     exerciseName: exercise.name,
+    gymId,
     enabled: showPreviousBest && !!clientId && !!sessionDate,
   });
   const contentRef = useRef<HTMLDivElement>(null);
@@ -239,14 +243,18 @@ export function ExerciseRow({
                 {previousBestLoading && "Fetching previous session best…"}
                 {!previousBestLoading && previousBest?.found === true && (
                   <>
-                    Last time: {previousBest.setCount}{" "}
+                    Last time{previousBest.personal?.gymName ? ` at ${previousBest.personal.gymName}` : ""}: {previousBest.setCount}{" "}
                     {previousBest.setCount === 1 ? "set" : "sets"} · best{" "}
                     {formatWeight(previousBest.weight)}×{previousBest.reps} (
                     {formatPreviousBestDate(previousBest.performedAt)})
                   </>
                 )}
                 {!previousBestLoading && previousBest && !previousBest.found && (
-                  <>No previous history for this exercise</>
+                  previousBest.personal?.gymName ? (
+                    <>First time at {previousBest.personal.gymName}</>
+                  ) : (
+                    <>No previous history for this exercise</>
+                  )
                 )}
               </p>
             )}

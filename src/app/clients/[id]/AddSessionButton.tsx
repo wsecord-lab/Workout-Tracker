@@ -5,13 +5,19 @@ import { createPortal } from "react-dom";
 import { createSessionWithTemplate, repeatLastWorkout } from "@/app/actions/sessions";
 import { listTemplates } from "@/app/actions/templates";
 import { RepeatLastWorkoutPicker } from "./RepeatLastWorkoutPicker";
+import { SessionKindToggle, type NewSessionKind } from "./SessionKindToggle";
 
 const MODAL_BACKDROP_Z = 1000;
 const MODAL_PANEL_Z = 1001;
 
 type Props = {
   clientId: string;
-  createSession: (clientId: string, name?: string | null, calendarDateKey?: string | null) => Promise<void>;
+  createSession: (
+    clientId: string,
+    name?: string | null,
+    calendarDateKey?: string | null,
+    kind?: NewSessionKind
+  ) => Promise<void>;
   className?: string;
   /** When true, show the Start-From-Template selector. Trainer-only feature. */
   canUseTemplates?: boolean;
@@ -25,6 +31,7 @@ export function AddSessionButton({
 }: Props) {
   const [showModal, setShowModal] = useState(false);
   const [name, setName] = useState("");
+  const [kind, setKind] = useState<NewSessionKind>("WEIGHTS");
   const [templateId, setTemplateId] = useState<string>("");
   const [templates, setTemplates] = useState<{ id: string; name: string }[]>([]);
   const [repeatSessionId, setRepeatSessionId] = useState<string>("");
@@ -55,7 +62,9 @@ export function AddSessionButton({
     e.preventDefault();
     setSubmitError(null);
     startTransition(async () => {
-      if (repeatSessionId.trim()) {
+      if (kind === "CARDIO") {
+        await createSession(clientId, name.trim() || null, null, "CARDIO");
+      } else if (repeatSessionId.trim()) {
         const result = await repeatLastWorkout(clientId, {
           name: name.trim() || null,
           sourceSessionId: repeatSessionId,
@@ -80,6 +89,7 @@ export function AddSessionButton({
       setName("");
       setTemplateId("");
       setRepeatSessionId("");
+      setKind("WEIGHTS");
       setShowModal(false);
     });
   }
@@ -112,6 +122,7 @@ export function AddSessionButton({
         <h2 id="add-session-title" className="text-lg font-semibold text-[var(--text)]">
           New Session
         </h2>
+        <SessionKindToggle value={kind} onChange={setKind} disabled={isPending} />
         <div>
           <label htmlFor="session-name" className="block text-sm font-medium text-[var(--text)] mb-1">
             Session Name
@@ -121,13 +132,13 @@ export function AddSessionButton({
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Push day"
+            placeholder={kind === "CARDIO" ? "e.g. Zone 2" : "e.g. Push day"}
             className="input py-1.5 text-sm"
             disabled={isPending}
             autoFocus
           />
         </div>
-        {canUseTemplates && (
+        {canUseTemplates && kind === "WEIGHTS" && (
           <div>
             <label htmlFor="session-template" className="block text-sm font-medium text-[var(--text)] mb-1">
               Start From Template
@@ -151,7 +162,7 @@ export function AddSessionButton({
             </p>
           </div>
         )}
-        <RepeatLastWorkoutPicker
+        {kind === "WEIGHTS" && <RepeatLastWorkoutPicker
           clientId={clientId}
           id="session-repeat"
           value={repeatSessionId}
@@ -162,7 +173,7 @@ export function AddSessionButton({
             // matches by name next time too.
             if (id && option && !name.trim()) setName(option.name);
           }}
-        />
+        />}
         {submitError && (
           <p className="text-sm text-error" role="alert">
             {submitError}
