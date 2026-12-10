@@ -17,12 +17,29 @@ const tempoSchema = z
     'Lifting tempo as "eccentric-isometric-concentric" seconds, e.g. "3-1-1" or "4-0-X". Each part 0–10 or X (explosive). Applied to every planned set.'
   );
 
+const restSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(900)
+  .describe(
+    "Planned rest in seconds after each set (e.g. 90, 120, 180). In a superset it's the rest after each round. The app's rest timer starts with it automatically. 0 clears it."
+  );
+
 const plannedExerciseSchema = z.object({
   name: z.string().min(1).max(100).describe("Exercise name"),
   sets: z.number().int().positive().max(20).optional().describe("Number of planned sets"),
   weightLb: z.number().positive().max(2000).optional().describe("Planned weight in pounds"),
   reps: z.number().int().positive().max(200).optional().describe("Planned reps per set"),
   tempo: tempoSchema.optional(),
+  restSeconds: restSchema.optional(),
+  superset: z
+    .string()
+    .max(5)
+    .optional()
+    .describe(
+      'Superset label. Exercises with the same label (e.g. "A") are done back to back with no rest between them, then rest for the round. Give each superset its own label; the longest restSeconds in a superset is used for the round.'
+    ),
 });
 
 const plannedCardioSchema = z.object({
@@ -183,7 +200,7 @@ export function createServer(getActor: ActorResolver): McpServer {
     "create_planned_session",
     {
       description:
-        'Create a brand-new planned workout for a client. A workout is either weights (exercises with optional planned sets, weight in pounds) or cardio (type "cardio" with `cardio` activities: steady targets like minutes/distance/incline/speed/level, or intervals as rounds × work/rest seconds) — never both. Prefer names from list_exercise_catalog. Does not start or finish the workout — the athlete runs it in the app.',
+        'Create a brand-new planned workout for a client. A workout is either weights (exercises with optional planned sets, weight in pounds, plus restSeconds and superset labels so the app runs rest timers on its own) or cardio (type "cardio" with `cardio` activities: steady targets like minutes/distance/incline/speed/level, or intervals as rounds × work/rest seconds) — never both. Prefer names from list_exercise_catalog. Does not start or finish the workout — the athlete runs it in the app.',
       inputSchema: z.object({
         clientId: z.string(),
         sessionName: z.string().min(1).max(100),
@@ -263,9 +280,31 @@ export function createServer(getActor: ActorResolver): McpServer {
         weightLb: z.number().positive().max(2000).optional(),
         reps: z.number().int().positive().max(200).optional(),
         tempo: tempoSchema.optional(),
+        restSeconds: restSchema.optional(),
+        supersetWith: z
+          .string()
+          .optional()
+          .describe("Exercise id (from get_session) to put the new exercise in a superset with."),
       }),
     },
     async (args) => withTrainer((actor) => edits.addExerciseToSession(actor, args))
+  );
+
+  server.registerTool(
+    "update_exercise",
+    {
+      description:
+        "Change an exercise's planned rest and/or superset in a workout that is not finished. In a superset the rest is the rest after each round and is kept the same on every exercise in it. Get exercise ids from get_session. Returns a changeId you can pass to undo_ai_change.",
+      inputSchema: z.object({
+        exerciseId: z.string(),
+        restSeconds: restSchema.optional(),
+        supersetWith: z
+          .string()
+          .optional()
+          .describe('Exercise id to superset this one with, or "" to take it out of its superset.'),
+      }),
+    },
+    async (args) => withTrainer((actor) => edits.updateExercise(actor, args))
   );
 
   server.registerTool(
